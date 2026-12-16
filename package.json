@@ -1,21 +1,50 @@
 {
   "name": "opencode-xbox-controller",
-  "version": "0.1.0",
-  "private": true,
+  "version": "0.2.0",
+  "description": "Drive OpenCode Desktop with an Xbox controller on Windows, macOS and Linux: switch tabs, scroll, answer questions, interrupt runs and dictate.",
+  "license": "MIT",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/haidarzhy/opencode-speedrun.git"
+  },
+  "homepage": "https://github.com/haidarzhy/opencode-speedrun#readme",
+  "bugs": {
+    "url": "https://github.com/haidarzhy/opencode-speedrun/issues"
+  },
+  "keywords": [
+    "opencode",
+    "opencode-plugin",
+    "opencode-desktop",
+    "xbox",
+    "gamepad",
+    "controller"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
   "exports": {
     ".": "./src/index.ts",
     "./gui-experimental": "./dist/gui-experimental.cjs"
   },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
   "scripts": {
     "build": "vite build",
     "watch": "vite build --watch",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test test/*.test.ts",
+    "prepack": "npm run typecheck && npm run build"
   },
-  "dependencies": {
-    "@opencode/plugin": "2.5.1"
+  "peerDependencies": {
+    "@opencode/plugin": ">=2.5.0 <3"
   },
   "devDependencies": {
+    "@opencode/plugin": "2.5.1",
     "@types/node": "^24.10.0",
     "effect": "4.1.0",
     "electron": "44.9.1",

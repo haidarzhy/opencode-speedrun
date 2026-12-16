@@ -1,23 +1,8 @@
 import { createReadStream, existsSync, readFileSync, type ReadStream } from "node:fs"
 import { basename } from "node:path"
+import type { Control } from "../contract"
 
-export type Control =
-  | "a"
-  | "b"
-  | "x"
-  | "y"
-  | "lb"
-  | "rb"
-  | "view"
-  | "menu"
-  | "l3"
-  | "r3"
-  | "lt"
-  | "rt"
-  | "dpad-up"
-  | "dpad-down"
-  | "dpad-left"
-  | "dpad-right"
+export type { Control }
 
 export type InputEvent = { control: Control; pressed: boolean }
 

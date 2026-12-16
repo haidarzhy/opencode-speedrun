@@ -50,13 +50,18 @@ export function Hud(props: HudProps) {
 
             <Show when={paused()}>
               <span class="xb-hint">
-                Run <b>Xbox controller: Toggle controller</b> in the command palette (<b>Ctrl+P</b>) to resume
+                Run <b>Xbox controller: Enable / pause controller</b> from the command palette to resume
               </span>
             </Show>
 
             <Show when={!paused() && !online()}>
               <span class="xb-hint">
-                Controller not detected · <b>{ctrl()?.device ?? "/dev/input/js0"}</b>
+                <Show
+                  when={ctrl()?.source === "linux-js"}
+                  fallback={<>Controller not detected · connect it and <b>press any button</b></>}
+                >
+                  Controller not detected · <b>{ctrl()?.device}</b>
+                </Show>
               </span>
             </Show>
 

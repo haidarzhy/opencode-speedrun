@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process"
+import type { HexAction } from "../contract"
 
-export type HexAction = "toggle" | "start" | "stop" | "cancel" | "status"
+export type { HexAction }
 
 export interface HexResult {
   ok: boolean
@@ -47,10 +48,13 @@ export function runHex(hexPath: string, action: HexAction): Promise<HexResult> {
     execFile(hexPath, args, { timeout: 6000, maxBuffer: 256 * 1024 }, (error, stdout, stderr) => {
       const raw = `${stdout ?? ""}${stderr ? `\n${stderr}` : ""}`.trim()
       if (error) {
+        const missing = (error as NodeJS.ErrnoException).code === "ENOENT"
         resolve({
           ok: false,
           state: "error",
-          message: error.message || `hex exited with an error`,
+          message: missing
+            ? `Hex CLI not found at "${hexPath}". Install Hex or set the plugin's hexPath option.`
+            : error.message || `hex exited with an error`,
           raw: raw.slice(0, 2000),
         })
         return

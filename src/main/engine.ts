@@ -109,7 +109,11 @@ export function resolveBinding(mode: WindowMode, control: Control): Binding | un
 export class BindingEngine {
   private readonly held = new Map<Control, Held>()
 
-  constructor(private readonly options: BindingEngineOptions) {}
+  private readonly options: BindingEngineOptions
+
+  constructor(options: BindingEngineOptions) {
+    this.options = options
+  }
 
   handle(event: InputEvent) {
     if (event.pressed) this.press(event.control)

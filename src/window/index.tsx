@@ -15,6 +15,7 @@ import {
   type FormInfo,
   type SwitcherState,
 } from "./answer"
+import { startPadPoller } from "./gamepad"
 import { scrollCandidates, scrollTimeline, type ScrollKind } from "./scroll"
 import { AnswerOverlay, Hud, SwitcherOverlay } from "./ui"
 
@@ -756,6 +757,20 @@ export const setupWindow = (ctx: Context) => {
     void handleAction(event)
   })
 
+  // Windows, macOS, and Linux without a js device: read the controller here and forward edges to main's engine.
+  const stopPad = startPadPoller({
+    active: () => {
+      const state = bus.state()
+      return state?.source === "gamepad" && state.enabled
+    },
+    onEdge: (edge) => {
+      void bus.input(edge).catch(() => {})
+    },
+    onStatus: (connected, name) => {
+      void bus.padStatus({ connected, name }).catch(() => {})
+    },
+  })
+
   ctx.add(Slot, {
     at: "window.bottom",
     render: () => (
@@ -818,7 +833,7 @@ export const setupWindow = (ctx: Context) => {
         activeElement: document.activeElement?.tagName,
         scrollCandidates: scrollCandidates(),
       })
-      toast("Debug context logged", "See /tmp/opencode/xbox-controller.log", "default", 2400)
+      toast("Debug context logged", "See xbox-controller.log in the OS temp folder (or OPENCODE_XBOX_LOG)", "default", 2400)
     },
   }))
 
@@ -842,6 +857,7 @@ export const setupWindow = (ctx: Context) => {
     disposed = true
     clearTimeout(probeTimer)
     offAction()
+    stopPad()
     if (mode() === "dictating") {
       void bus.hex({ action: "cancel" }).catch(() => {})
     }

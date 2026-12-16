@@ -2,6 +2,7 @@
 Object.defineProperties(exports, { __esModule: { value: true }, [Symbol.toStringTag]: { value: "Module" } });
 const gui$1 = require("@opencode/plugin/gui");
 const node_fs = require("node:fs");
+const node_os = require("node:os");
 const node_path = require("node:path");
 const effect = require("effect");
 const node_child_process = require("node:child_process");
@@ -9,10 +10,32 @@ const web = require("solid-js/web");
 const solidJs = require("solid-js");
 const WindowModeSchema = effect.Schema.Literals(["normal", "answer", "switcher", "dictating"]);
 const HexActionSchema = effect.Schema.Literals(["toggle", "start", "stop", "cancel", "status"]);
+const ControlSchema = effect.Schema.Literals([
+  "a",
+  "b",
+  "x",
+  "y",
+  "lb",
+  "rb",
+  "view",
+  "menu",
+  "l3",
+  "r3",
+  "lt",
+  "rt",
+  "dpad-up",
+  "dpad-down",
+  "dpad-left",
+  "dpad-right"
+]);
+const InputSourceSchema = effect.Schema.Literals(["gamepad", "linux-js"]);
 const ControllerStateSchema = effect.Schema.Struct({
   connected: effect.Schema.Boolean,
   enabled: effect.Schema.Boolean,
+  source: InputSourceSchema,
+  /** The device path for `linux-js`; empty for `gamepad`. */
   device: effect.Schema.String,
+  /** The controller's name as the OS reports it. */
   driver: effect.Schema.String
 });
 const ControllerBus = gui$1.Ipc.define({
@@ -40,6 +63,16 @@ const ControllerBus = gui$1.Ipc.define({
         pendingQuestions: effect.Schema.Number,
         tabs: effect.Schema.Number
       }),
+      output: effect.Schema.Struct({ ok: effect.Schema.Boolean })
+    },
+    /** A press or release from the focused window's Gamepad API reader (source `gamepad` only). */
+    input: {
+      input: effect.Schema.Struct({ control: ControlSchema, pressed: effect.Schema.Boolean }),
+      output: effect.Schema.Struct({ ok: effect.Schema.Boolean })
+    },
+    /** The focused window's Gamepad API reader found or lost a controller (source `gamepad` only). */
+    padStatus: {
+      input: effect.Schema.Struct({ connected: effect.Schema.Boolean, name: effect.Schema.String }),
       output: effect.Schema.Struct({ ok: effect.Schema.Boolean })
     },
     /** Enables or pauses controller handling from anywhere (e.g. command palette). */
@@ -150,11 +183,11 @@ function resolveBinding(mode, control) {
   }
 }
 class BindingEngine {
+  held = /* @__PURE__ */ new Map();
+  options;
   constructor(options) {
     this.options = options;
   }
-  options;
-  held = /* @__PURE__ */ new Map();
   handle(event) {
     if (event.pressed) this.press(event.control);
     else this.release(event.control);
@@ -200,7 +233,7 @@ class BindingEngine {
     }
   }
 }
-const BUTTONS = {
+const BUTTONS$1 = {
   0: "a",
   1: "b",
   2: "x",
@@ -213,8 +246,8 @@ const BUTTONS = {
   10: "r3"
 };
 const HAT = 16384;
-const TRIGGER_DOWN = 0.5;
-const TRIGGER_UP = 0.3;
+const TRIGGER_DOWN$1 = 0.5;
+const TRIGGER_UP$1 = 0.3;
 class LinuxJoystick {
   constructor(path, onEvent, onStatus, onUnknownAxis) {
     this.path = path;
@@ -330,7 +363,7 @@ class LinuxJoystick {
     this.onEvent({ control, pressed });
   }
   onButton(number, value) {
-    const control = BUTTONS[number];
+    const control = BUTTONS$1[number];
     if (!control) return;
     const pressed = value === 1;
     if ((this.buttons.get(number) ?? false) === pressed) return;
@@ -344,7 +377,7 @@ class LinuxJoystick {
         const control = number === 2 ? "lt" : "rt";
         const normalized = (value + 32768) / 65535;
         const was = this.triggers[control];
-        const next = was ? normalized > TRIGGER_UP : normalized >= TRIGGER_DOWN;
+        const next = was ? normalized > TRIGGER_UP$1 : normalized >= TRIGGER_DOWN$1;
         if (next !== was) {
           this.triggers[control] = next;
           this.emit(control, next);
@@ -406,10 +439,11 @@ function runHex(hexPath, action) {
       const raw = `${stdout ?? ""}${stderr ? `
 ${stderr}` : ""}`.trim();
       if (error) {
+        const missing = error.code === "ENOENT";
         resolve({
           ok: false,
           state: "error",
-          message: error.message || `hex exited with an error`,
+          message: missing ? `Hex CLI not found at "${hexPath}". Install Hex or set the plugin's hexPath option.` : error.message || `hex exited with an error`,
           raw: raw.slice(0, 2e3)
         });
         return;
@@ -430,16 +464,22 @@ function writeFileLog(logFile, level, message, detail) {
 function optionString(value) {
   return typeof value === "string" && value.trim() ? value.trim() : void 0;
 }
+function chooseSource(requested, devicePath) {
+  if (requested === "gamepad") return "gamepad";
+  if (requested === "linux-js") return "linux-js";
+  return process.platform === "linux" && node_fs.existsSync(devicePath) ? "linux-js" : "gamepad";
+}
 const main = (ctx) => {
-  const logFile = process.env.OPENCODE_XBOX_LOG ?? "/tmp/opencode/xbox-controller.log";
+  const logFile = process.env.OPENCODE_XBOX_LOG ?? node_path.join(node_os.tmpdir(), "opencode", "xbox-controller.log");
   const devicePath = optionString(ctx.options.device) ?? process.env.OPENCODE_XBOX_DEVICE ?? "/dev/input/js0";
   const hexPath = optionString(ctx.options.hexPath) ?? process.env.OPENCODE_HEX_PATH ?? "hex";
+  const source = chooseSource(optionString(ctx.options.input) ?? process.env.OPENCODE_XBOX_INPUT, devicePath);
   try {
     node_fs.writeFileSync(logFile, "");
   } catch {
   }
   let connected = false;
-  let deviceName = devicePath;
+  let deviceName = source === "linux-js" ? devicePath : "";
   let enabled = true;
   let provider;
   let joystick;
@@ -459,7 +499,8 @@ const main = (ctx) => {
   const snapshot = () => ({
     connected,
     enabled,
-    device: devicePath,
+    source,
+    device: source === "linux-js" ? devicePath : "",
     driver: deviceName
   });
   const focusedWindow = () => {
@@ -524,7 +565,7 @@ const main = (ctx) => {
     fileLog("debug", "input", { control: event.control, pressed: event.pressed, window: win.id });
     engine?.handle(event);
   };
-  joystick = new LinuxJoystick(
+  if (source === "linux-js") joystick = new LinuxJoystick(
     devicePath,
     handleInput,
     (nextConnected, name, detail) => {
@@ -547,6 +588,30 @@ const main = (ctx) => {
   );
   provider = ctx.provide(ControllerBus, {
     state: () => snapshot(),
+    input: (input, caller) => {
+      if (source !== "gamepad" || !enabled) return { ok: false };
+      const win = focusedWindow();
+      if (!win || win.id !== caller.window) {
+        if (!input.pressed) engine?.handle({ control: input.control, pressed: false });
+        return { ok: false };
+      }
+      fileLog("debug", "input", { control: input.control, pressed: input.pressed, window: win.id });
+      engine?.handle({ control: input.control, pressed: input.pressed });
+      return { ok: true };
+    },
+    padStatus: (input) => {
+      if (source !== "gamepad") return { ok: false };
+      if (input.connected === connected && input.name === deviceName) return { ok: true };
+      connected = input.connected;
+      if (input.connected) deviceName = input.name;
+      else engine?.releaseAll();
+      provider.changed();
+      log(input.connected ? "info" : "warn", input.connected ? "controller connected" : "controller disconnected", {
+        source,
+        name: input.name
+      });
+      return { ok: true };
+    },
     reportState: (input, caller) => {
       const previous = windowStates.get(caller.window)?.mode;
       windowStates.set(caller.window, {
@@ -600,8 +665,10 @@ const main = (ctx) => {
     windowStates.delete(win.id);
     fileLog("info", "window closed", { window: win.id });
   });
-  joystick.start();
+  joystick?.start();
   fileLog("info", "main setup complete", {
+    source,
+    platform: process.platform,
     device: devicePath,
     hex: hexPath,
     app: ctx.app.version,
@@ -881,6 +948,100 @@ function buildAnswer(state) {
     return { error: "Select or type at least one answer before submitting." };
   }
   return { answer };
+}
+const BUTTONS = [
+  [0, "a"],
+  [1, "b"],
+  [2, "x"],
+  [3, "y"],
+  [4, "lb"],
+  [5, "rb"],
+  [8, "view"],
+  [9, "menu"],
+  [10, "l3"],
+  [11, "r3"],
+  [12, "dpad-up"],
+  [13, "dpad-down"],
+  [14, "dpad-left"],
+  [15, "dpad-right"]
+];
+const TRIGGERS = [
+  [6, "lt"],
+  [7, "rt"]
+];
+const TRIGGER_DOWN = 0.5;
+const TRIGGER_UP = 0.3;
+function diffPad(snapshot, held) {
+  const edges = [];
+  const set = (control, next) => {
+    if (held.has(control) === next) return;
+    if (next) held.add(control);
+    else held.delete(control);
+    edges.push({ control, pressed: next });
+  };
+  for (const [index, control] of BUTTONS) {
+    set(control, !!snapshot.buttons[index]?.pressed);
+  }
+  for (const [index, control] of TRIGGERS) {
+    const value = snapshot.buttons[index]?.value ?? 0;
+    set(control, held.has(control) ? value > TRIGGER_UP : value >= TRIGGER_DOWN);
+  }
+  return edges;
+}
+function releaseAll(held) {
+  const edges = Array.from(held, (control) => ({ control, pressed: false }));
+  held.clear();
+  return edges;
+}
+function pickPad() {
+  const pads = typeof navigator.getGamepads === "function" ? navigator.getGamepads() : [];
+  let fallback;
+  for (const pad of pads) {
+    if (!pad || !pad.connected || pad.buttons.length < 16) continue;
+    if (pad.mapping === "standard") return pad;
+    fallback ??= pad;
+  }
+  return fallback;
+}
+function startPadPoller(options) {
+  const held = /* @__PURE__ */ new Set();
+  let lastStatus = "";
+  let wasFocused = false;
+  const status = (connected, name) => {
+    const key = `${connected}
+${name}`;
+    if (key === lastStatus) return;
+    lastStatus = key;
+    options.onStatus(connected, name);
+  };
+  const flush = () => {
+    for (const edge of releaseAll(held)) options.onEdge(edge);
+  };
+  const tick = () => {
+    const focused = document.hasFocus() && document.visibilityState === "visible";
+    if (!focused || !options.active()) {
+      if (wasFocused) flush();
+      wasFocused = false;
+      return;
+    }
+    wasFocused = true;
+    const pad = pickPad();
+    if (!pad) {
+      flush();
+      status(false, "");
+      return;
+    }
+    status(true, pad.id);
+    for (const edge of diffPad(pad, held)) options.onEdge(edge);
+  };
+  const timer = setInterval(tick, 16);
+  const onBlur = () => flush();
+  window.addEventListener("blur", onBlur);
+  return () => {
+    clearInterval(timer);
+    window.removeEventListener("blur", onBlur);
+    flush();
+  };
 }
 const EXCLUDE_SELECTOR = [
   '[data-component="dialog-v2"]',
@@ -1207,7 +1368,7 @@ const WINDOW_CSS = `
   letter-spacing: 0.05em;
 }
 `;
-var _tmpl$ = /* @__PURE__ */ web.template(`<style>`), _tmpl$2 = /* @__PURE__ */ web.template(`<span class=xb-hint>Run <b>Xbox controller: Toggle controller</b> in the command palette (<b>Ctrl+P</b>) to resume`), _tmpl$3 = /* @__PURE__ */ web.template(`<span class=xb-hint>Controller not detected · <b>`), _tmpl$4 = /* @__PURE__ */ web.template(`<span class=xb-pending> PENDING`), _tmpl$5 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> answer`), _tmpl$6 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> prompt`), _tmpl$7 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>X</b> dictate`), _tmpl$8 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> tabs / scroll`), _tmpl$9 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>Y</b> switcher`), _tmpl$0 = /* @__PURE__ */ web.template(`<span class=xb-hint>hold <b>B</b> stop`), _tmpl$1 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> move`), _tmpl$10 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> select`), _tmpl$11 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>Y</b> submit`), _tmpl$12 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>X</b> dictate custom`), _tmpl$13 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>B</b> back`), _tmpl$14 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> choose`), _tmpl$15 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> switch`), _tmpl$16 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>B</b> close`), _tmpl$17 = /* @__PURE__ */ web.template(`<span class=xb-hint>Transcribing… keep this window focused`), _tmpl$18 = /* @__PURE__ */ web.template(`<div class=xb-hud-wrap><div><span></span><span class=xb-brand>XBOX</span><span>`), _tmpl$19 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>● REC</b> · <b>X</b> stop &amp; paste · <b>B</b> cancel`), _tmpl$20 = /* @__PURE__ */ web.template(`<div class=xb-answer-error>`), _tmpl$21 = /* @__PURE__ */ web.template(`<div class=xb-answer><div class=xb-answer-top><span></span><span></span></div><div class=xb-options>`), _tmpl$22 = /* @__PURE__ */ web.template(`<div class=xb-answer-footer><div class=xb-answer-keys><span class=xb-key><kbd>▲▼</kbd> move</span><span class=xb-key><kbd>◀▶</kbd> question</span><span class=xb-key><kbd>A</kbd> select</span><span class=xb-key><kbd>X</kbd> dictate</span><span class=xb-key><kbd>Y</kbd> submit</span><span class=xb-key><kbd>B</kbd> back</span></div><div class=xb-answer-actions><button type=button class=xb-btn>Back</button><button type=button class="xb-btn xb-primary">`), _tmpl$23 = /* @__PURE__ */ web.template(`<div class=xb-question-title>`), _tmpl$24 = /* @__PURE__ */ web.template(`<div class=xb-question-desc>`), _tmpl$25 = /* @__PURE__ */ web.template(`<span class=xb-option-label>`), _tmpl$26 = /* @__PURE__ */ web.template(`<input class=xb-custom-input type=text>`), _tmpl$27 = /* @__PURE__ */ web.template(`<div><span></span><span class=xb-option-body>`), _tmpl$28 = /* @__PURE__ */ web.template(`<span class=xb-option-desc>`), _tmpl$29 = /* @__PURE__ */ web.template(`<div class=xb-switcher>`), _tmpl$30 = /* @__PURE__ */ web.template(`<div class=xb-answer-footer><div class=xb-answer-keys><span class=xb-key><kbd>▲▼</kbd> choose</span><span class=xb-key><kbd>A</kbd> switch</span><span class=xb-key><kbd>B</kbd> close</span></div><div class=xb-answer-actions><button type=button class=xb-btn>Close`), _tmpl$31 = /* @__PURE__ */ web.template(`<span class=xb-switch-current>CURRENT`), _tmpl$32 = /* @__PURE__ */ web.template(`<button type=button><span class=xb-switch-index></span><span class=xb-switch-title>`);
+var _tmpl$ = /* @__PURE__ */ web.template(`<style>`), _tmpl$2 = /* @__PURE__ */ web.template(`<span class=xb-hint>Run <b>Xbox controller: Enable / pause controller</b> from the command palette to resume`), _tmpl$3 = /* @__PURE__ */ web.template(`<b>`), _tmpl$4 = /* @__PURE__ */ web.template(`<span class=xb-hint>`), _tmpl$5 = /* @__PURE__ */ web.template(`<span class=xb-pending> PENDING`), _tmpl$6 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> answer`), _tmpl$7 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> prompt`), _tmpl$8 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>X</b> dictate`), _tmpl$9 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> tabs / scroll`), _tmpl$0 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>Y</b> switcher`), _tmpl$1 = /* @__PURE__ */ web.template(`<span class=xb-hint>hold <b>B</b> stop`), _tmpl$10 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> move`), _tmpl$11 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> select`), _tmpl$12 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>Y</b> submit`), _tmpl$13 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>X</b> dictate custom`), _tmpl$14 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>B</b> back`), _tmpl$15 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>D-pad</b> choose`), _tmpl$16 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>A</b> switch`), _tmpl$17 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>B</b> close`), _tmpl$18 = /* @__PURE__ */ web.template(`<span class=xb-hint>Transcribing… keep this window focused`), _tmpl$19 = /* @__PURE__ */ web.template(`<div class=xb-hud-wrap><div><span></span><span class=xb-brand>XBOX</span><span>`), _tmpl$20 = /* @__PURE__ */ web.template(`<b>press any button`), _tmpl$21 = /* @__PURE__ */ web.template(`<span class=xb-hint><b>● REC</b> · <b>X</b> stop &amp; paste · <b>B</b> cancel`), _tmpl$22 = /* @__PURE__ */ web.template(`<div class=xb-answer-error>`), _tmpl$23 = /* @__PURE__ */ web.template(`<div class=xb-answer><div class=xb-answer-top><span></span><span></span></div><div class=xb-options>`), _tmpl$24 = /* @__PURE__ */ web.template(`<div class=xb-answer-footer><div class=xb-answer-keys><span class=xb-key><kbd>▲▼</kbd> move</span><span class=xb-key><kbd>◀▶</kbd> question</span><span class=xb-key><kbd>A</kbd> select</span><span class=xb-key><kbd>X</kbd> dictate</span><span class=xb-key><kbd>Y</kbd> submit</span><span class=xb-key><kbd>B</kbd> back</span></div><div class=xb-answer-actions><button type=button class=xb-btn>Back</button><button type=button class="xb-btn xb-primary">`), _tmpl$25 = /* @__PURE__ */ web.template(`<div class=xb-question-title>`), _tmpl$26 = /* @__PURE__ */ web.template(`<div class=xb-question-desc>`), _tmpl$27 = /* @__PURE__ */ web.template(`<span class=xb-option-label>`), _tmpl$28 = /* @__PURE__ */ web.template(`<input class=xb-custom-input type=text>`), _tmpl$29 = /* @__PURE__ */ web.template(`<div><span></span><span class=xb-option-body>`), _tmpl$30 = /* @__PURE__ */ web.template(`<span class=xb-option-desc>`), _tmpl$31 = /* @__PURE__ */ web.template(`<div class=xb-switcher>`), _tmpl$32 = /* @__PURE__ */ web.template(`<div class=xb-answer-footer><div class=xb-answer-keys><span class=xb-key><kbd>▲▼</kbd> choose</span><span class=xb-key><kbd>A</kbd> switch</span><span class=xb-key><kbd>B</kbd> close</span></div><div class=xb-answer-actions><button type=button class=xb-btn>Close`), _tmpl$33 = /* @__PURE__ */ web.template(`<span class=xb-switch-current>CURRENT`), _tmpl$34 = /* @__PURE__ */ web.template(`<button type=button><span class=xb-switch-index></span><span class=xb-switch-title>`);
 function Hud(props) {
   const ctrl = () => props.state();
   const online = () => !!ctrl()?.connected;
@@ -1232,7 +1393,7 @@ function Hud(props) {
       return show();
     },
     get children() {
-      var _el$2 = _tmpl$18(), _el$3 = _el$2.firstChild, _el$4 = _el$3.firstChild, _el$5 = _el$4.nextSibling, _el$6 = _el$5.nextSibling;
+      var _el$2 = _tmpl$19(), _el$3 = _el$2.firstChild, _el$4 = _el$3.firstChild, _el$5 = _el$4.nextSibling, _el$6 = _el$5.nextSibling;
       web.insert(_el$6, badge);
       web.insert(_el$3, web.createComponent(solidJs.Show, {
         get when() {
@@ -1247,8 +1408,22 @@ function Hud(props) {
           return web.memo(() => !!!paused())() && !online();
         },
         get children() {
-          var _el$8 = _tmpl$3(), _el$9 = _el$8.firstChild, _el$0 = _el$9.nextSibling;
-          web.insert(_el$0, () => ctrl()?.device ?? "/dev/input/js0");
+          var _el$8 = _tmpl$4();
+          web.insert(_el$8, web.createComponent(solidJs.Show, {
+            get when() {
+              return ctrl()?.source === "linux-js";
+            },
+            get fallback() {
+              return ["Controller not detected · connect it and ", _tmpl$20()];
+            },
+            get children() {
+              return ["Controller not detected · ", (() => {
+                var _el$9 = _tmpl$3();
+                web.insert(_el$9, () => ctrl()?.device);
+                return _el$9;
+              })()];
+            }
+          }));
           return _el$8;
         }
       }), null);
@@ -1268,33 +1443,33 @@ function Hud(props) {
                 },
                 get children() {
                   return [(() => {
-                    var _el$1 = _tmpl$4(), _el$10 = _el$1.firstChild;
-                    web.insert(_el$1, () => props.pending(), _el$10);
-                    return _el$1;
-                  })(), _tmpl$5()];
+                    var _el$0 = _tmpl$5(), _el$1 = _el$0.firstChild;
+                    web.insert(_el$0, () => props.pending(), _el$1);
+                    return _el$0;
+                  })(), _tmpl$6()];
                 }
               }), web.createComponent(solidJs.Show, {
                 get when() {
                   return props.pending() === 0;
                 },
                 get children() {
-                  return _tmpl$6();
+                  return _tmpl$7();
                 }
-              }), _tmpl$7(), _tmpl$8(), _tmpl$9(), _tmpl$0()];
+              }), _tmpl$8(), _tmpl$9(), _tmpl$0(), _tmpl$1()];
             }
           }), web.createComponent(solidJs.Show, {
             get when() {
               return props.mode() === "answer";
             },
             get children() {
-              return [_tmpl$1(), _tmpl$10(), _tmpl$11(), _tmpl$12(), _tmpl$13()];
+              return [_tmpl$10(), _tmpl$11(), _tmpl$12(), _tmpl$13(), _tmpl$14()];
             }
           }), web.createComponent(solidJs.Show, {
             get when() {
               return props.mode() === "switcher";
             },
             get children() {
-              return [_tmpl$14(), _tmpl$15(), _tmpl$16()];
+              return [_tmpl$15(), _tmpl$16(), _tmpl$17()];
             }
           }), web.createComponent(solidJs.Show, {
             get when() {
@@ -1306,10 +1481,10 @@ function Hud(props) {
                   return props.phase() === "finishing";
                 },
                 get fallback() {
-                  return _tmpl$19();
+                  return _tmpl$21();
                 },
                 get children() {
-                  return _tmpl$17();
+                  return _tmpl$18();
                 }
               });
             }
@@ -1363,7 +1538,7 @@ function AnswerOverlay(props) {
         size: "large",
         get footer() {
           return (() => {
-            var _el$33 = _tmpl$22(), _el$34 = _el$33.firstChild, _el$35 = _el$34.nextSibling, _el$36 = _el$35.firstChild, _el$37 = _el$36.nextSibling;
+            var _el$33 = _tmpl$24(), _el$34 = _el$33.firstChild, _el$35 = _el$34.nextSibling, _el$36 = _el$35.firstChild, _el$37 = _el$36.nextSibling;
             web.addEventListener(_el$36, "click", props.onBack, true);
             web.addEventListener(_el$37, "click", props.onSubmit, true);
             web.insert(_el$37, () => st().busy ? "Submitting…" : "Submit");
@@ -1372,7 +1547,7 @@ function AnswerOverlay(props) {
           })();
         },
         get children() {
-          var _el$27 = _tmpl$21(), _el$28 = _el$27.firstChild, _el$29 = _el$28.firstChild, _el$30 = _el$29.nextSibling, _el$31 = _el$28.nextSibling;
+          var _el$27 = _tmpl$23(), _el$28 = _el$27.firstChild, _el$29 = _el$28.firstChild, _el$30 = _el$29.nextSibling, _el$31 = _el$28.nextSibling;
           web.insert(_el$29, (() => {
             var _c$ = web.memo(() => st().fields.length > 1);
             return () => _c$() ? `${st().fieldIndex + 1} / ${st().fields.length}` : "Question";
@@ -1383,7 +1558,7 @@ function AnswerOverlay(props) {
               return field();
             },
             children: (f) => [(() => {
-              var _el$38 = _tmpl$23();
+              var _el$38 = _tmpl$25();
               web.insert(_el$38, () => f().title || f().key);
               return _el$38;
             })(), web.createComponent(solidJs.Show, {
@@ -1391,7 +1566,7 @@ function AnswerOverlay(props) {
                 return f().description;
               },
               get children() {
-                var _el$39 = _tmpl$24();
+                var _el$39 = _tmpl$26();
                 web.insert(_el$39, () => f().description);
                 return _el$39;
               }
@@ -1406,7 +1581,7 @@ function AnswerOverlay(props) {
               const checked = () => isRowChecked(row(), field(), st());
               const isCustom = () => row().kind === "custom";
               return (() => {
-                var _el$40 = _tmpl$27(), _el$41 = _el$40.firstChild, _el$42 = _el$41.nextSibling;
+                var _el$40 = _tmpl$29(), _el$41 = _el$40.firstChild, _el$42 = _el$41.nextSibling;
                 _el$40.$$click = () => props.onSelectRow(index);
                 web.insert(_el$41, () => checked() ? "✓" : "");
                 web.insert(_el$42, web.createComponent(solidJs.Show, {
@@ -1415,7 +1590,7 @@ function AnswerOverlay(props) {
                   },
                   get fallback() {
                     return [(() => {
-                      var _el$45 = _tmpl$25();
+                      var _el$45 = _tmpl$27();
                       web.insert(_el$45, () => row().label);
                       return _el$45;
                     })(), web.createComponent(solidJs.Show, {
@@ -1423,7 +1598,7 @@ function AnswerOverlay(props) {
                         return row().description;
                       },
                       get children() {
-                        var _el$46 = _tmpl$28();
+                        var _el$46 = _tmpl$30();
                         web.insert(_el$46, () => row().description);
                         return _el$46;
                       }
@@ -1431,11 +1606,11 @@ function AnswerOverlay(props) {
                   },
                   get children() {
                     return [(() => {
-                      var _el$43 = _tmpl$25();
+                      var _el$43 = _tmpl$27();
                       web.insert(_el$43, () => row().label);
                       return _el$43;
                     })(), (() => {
-                      var _el$44 = _tmpl$26();
+                      var _el$44 = _tmpl$28();
                       _el$44.$$click = (event) => event.stopPropagation();
                       _el$44.$$input = (event) => props.onInput(event.currentTarget.value);
                       _el$44.addEventListener("focus", () => props.onInputFocus());
@@ -1464,7 +1639,7 @@ function AnswerOverlay(props) {
               return st().error;
             },
             get children() {
-              var _el$32 = _tmpl$20();
+              var _el$32 = _tmpl$22();
               web.insert(_el$32, () => st().error);
               return _el$32;
             }
@@ -1490,19 +1665,19 @@ function SwitcherOverlay(props) {
         size: "normal",
         get footer() {
           return (() => {
-            var _el$48 = _tmpl$30(), _el$49 = _el$48.firstChild, _el$50 = _el$49.nextSibling, _el$51 = _el$50.firstChild;
+            var _el$48 = _tmpl$32(), _el$49 = _el$48.firstChild, _el$50 = _el$49.nextSibling, _el$51 = _el$50.firstChild;
             web.addEventListener(_el$51, "click", props.onClose, true);
             return _el$48;
           })();
         },
         get children() {
-          var _el$47 = _tmpl$29();
+          var _el$47 = _tmpl$31();
           web.insert(_el$47, web.createComponent(solidJs.Index, {
             get each() {
               return st().tabs;
             },
             children: (tab, index) => (() => {
-              var _el$52 = _tmpl$32(), _el$53 = _el$52.firstChild, _el$54 = _el$53.nextSibling;
+              var _el$52 = _tmpl$34(), _el$53 = _el$52.firstChild, _el$54 = _el$53.nextSibling;
               _el$52.$$click = () => props.onPick(index);
               web.insert(_el$53, () => String(index + 1).padStart(2, "0"));
               web.insert(_el$54, () => tab().title);
@@ -1511,7 +1686,7 @@ function SwitcherOverlay(props) {
                   return tab().active;
                 },
                 get children() {
-                  return _tmpl$31();
+                  return _tmpl$33();
                 }
               }), null);
               web.effect(() => web.className(_el$52, "xb-switch-row" + (st().index === index ? " xb-active" : "")));
@@ -2265,6 +2440,23 @@ const setupWindow = (ctx) => {
   const offAction = bus.on("action", (event) => {
     void handleAction(event);
   });
+  const stopPad = startPadPoller({
+    active: () => {
+      const state = bus.state();
+      return state?.source === "gamepad" && state.enabled;
+    },
+    onEdge: (edge) => {
+      void bus.input(edge).catch(() => {
+      });
+    },
+    onStatus: (connected, name) => {
+      void bus.padStatus({
+        connected,
+        name
+      }).catch(() => {
+      });
+    }
+  });
   ctx.add(gui$1.Slot, {
     at: "window.bottom",
     render: () => web.createComponent(Hud, {
@@ -2319,7 +2511,7 @@ const setupWindow = (ctx) => {
         activeElement: document.activeElement?.tagName,
         scrollCandidates: scrollCandidates()
       });
-      toast("Debug context logged", "See /tmp/opencode/xbox-controller.log", "default", 2400);
+      toast("Debug context logged", "See xbox-controller.log in the OS temp folder (or OPENCODE_XBOX_LOG)", "default", 2400);
     }
   }));
   const probeTimer = setTimeout(() => {
@@ -2341,6 +2533,7 @@ const setupWindow = (ctx) => {
     disposed = true;
     clearTimeout(probeTimer);
     offAction();
+    stopPad();
     if (mode() === "dictating") {
       void bus.hex({
         action: "cancel"
