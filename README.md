@@ -150,7 +150,7 @@ Environment overrides: `OPENCODE_XBOX_INPUT`, `OPENCODE_XBOX_DEVICE`, `OPENCODE_
 
 ```
 src/
-├─ index.ts          Minimal server part (Plugin.define id: "xbox-controller")
+├─ index.ts          Minimal server part (Plugin.define id: "opencode-speedrun")
 ├─ gui.tsx           Plugin.define({ setup, main })
 ├─ contract.ts       Typed Ipc contract "xbox-controller.bus"
 ├─ main/

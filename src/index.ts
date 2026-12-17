@@ -5,6 +5,6 @@ import { Plugin } from "@opencode/plugin"
  * `./gui-experimental` bundle is loaded by OpenCode Desktop.
  */
 export default Plugin.define({
-  id: "xbox-controller",
+  id: "opencode-speedrun",
   setup() {},
 })
