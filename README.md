@@ -87,7 +87,7 @@ Requirements: OpenCode Desktop 2.5.x and Node 20+.
 git clone https://github.com/haidarzhy/opencode-speedrun.git
 cd opencode-speedrun
 npm install
-npm run build
+npm run compile
 npm test
 ```
 
